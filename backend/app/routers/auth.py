@@ -6,10 +6,18 @@ import boto3
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import get_password_hash
+from app.core.deps import get_current_user
+from app.core.security import get_password_hash, verify_password, create_access_token
 from app.models.identity import User
 from app.models.billing import Plan, Subscription
-from app.schemas.auth import UserRegisterRequest, RegisterResponse, UserResponse
+from app.schemas.auth import (
+    UserRegisterRequest,
+    UserLoginRequest,
+    TokenResponse,
+    RegisterResponse,
+    UserResponse,
+    UserMeResponse,
+)
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -109,3 +117,39 @@ def register(
             current_plan=free_plan.name
         )
     )
+
+@router.post(
+    "/login",
+    response_model=TokenResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Đăng nhập và nhận JWT Access Token (FR-04)"
+)
+def login(
+    data: UserLoginRequest,
+    db: Session = Depends(get_db)
+):
+    user = db.query(User).filter(User.email == data.email).first()
+    if not user or not verify_password(data.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Email hoặc mật khẩu không chính xác.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if user.status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tài khoản đã bị khóa hoặc chưa được kích hoạt."
+        )
+
+    access_token = create_access_token(subject=user.id)
+    return TokenResponse(access_token=access_token, token_type="bearer")
+
+@router.get(
+    "/me",
+    response_model=UserMeResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Lấy thông tin tài khoản đang đăng nhập"
+)
+def get_me(current_user: User = Depends(get_current_user)):
+    return current_user

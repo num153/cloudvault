@@ -1,44 +1,61 @@
-from typing import Generator, Optional
+from typing import Optional
 from fastapi import Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import jwt, JWTError
 from sqlalchemy.orm import Session
+
 from app.core.config import settings
 from app.core.database import get_db
+from app.models.identity import User
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
+bearer_scheme = HTTPBearer(auto_error=False)
 
 def get_current_user(
     db: Session = Depends(get_db),
-    token: Optional[str] = Depends(oauth2_scheme)
-):
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme)
+) -> User:
     """
-    Dependency get_current_user:
-    - Nếu có token hợp lệ: giải mã lấy User từ DB.
-    - Nếu chưa có token hoặc token giả trong giai đoạn dev:
-      Tự động fallback về Mock User để các router khác test mà không bị chặn.
+    Xác thực người dùng hiện tại từ JWT Bearer Token.
+    - Thiếu token, token không hợp lệ hoặc hết hạn -> HTTP 401.
+    - Tài khoản không tồn tại hoặc không active -> HTTP 401.
     """
-    from app.models.identity import User
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Token xác thực không hợp lệ hoặc đã hết hạn.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
-    if token:
-        try:
-            payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
-            user_id: str = payload.get("sub")
-            if user_id:
-                user = db.query(User).filter(User.id == user_id).first()
-                if user:
-                    return user
-        except JWTError:
-            pass # fallback to mock user during dev
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise credentials_exception
 
-    # Tạm thời fallback Mock User để không nghẽn các module khác
-    mock_user = db.query(User).filter(User.email == "dev_user@cloudvault.com").first()
-    if not mock_user:
-        mock_user = User(
-            id="usr_mock_dev_01",
-            email="dev_user@cloudvault.com",
-            full_name="Developer Mock User",
-            role="user",
-            status="active"
+    token = credentials.credentials
+    try:
+        payload = jwt.decode(
+            token,
+            settings.JWT_SECRET_KEY,
+            algorithms=[settings.JWT_ALGORITHM]
         )
-    return mock_user
+        user_id: Optional[str] = payload.get("sub")
+        if not user_id:
+            raise credentials_exception
+    except JWTError:
+        raise credentials_exception
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if user is None or user.status != "active":
+        raise credentials_exception
+
+    return user
+
+def require_admin(current_user: User = Depends(get_current_user)) -> User:
+    """
+    Dependency kiểm tra quyền Quản trị viên (Admin).
+    - Chưa xác thực / token lỗi -> HTTP 401 (từ get_current_user).
+    - Đã xác thực nhưng role != 'admin' -> HTTP 403 Forbidden.
+    """
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Bạn không có quyền quản trị viên để truy cập tài nguyên này."
+        )
+    return current_user
