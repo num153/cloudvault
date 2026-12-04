@@ -15,6 +15,10 @@ from app.schemas.admin import (
     AdminPlanCreateRequest,
     AdminPlanUpdateRequest,
 )
+from app.schemas.file import (
+    UploadUrlRequest,
+    UploadUrlResponse,
+)
 
 __all__ = [
     "UserRegisterRequest",
@@ -30,4 +34,6 @@ __all__ = [
     "AdminPlanOut",
     "AdminPlanCreateRequest",
     "AdminPlanUpdateRequest",
+    "UploadUrlRequest",
+    "UploadUrlResponse",
 ]
