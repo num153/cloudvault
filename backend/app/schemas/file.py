@@ -1,4 +1,5 @@
-from typing import Optional
+from datetime import datetime
+from typing import List, Optional
 from pydantic import BaseModel, Field
 
 class UploadUrlRequest(BaseModel):
@@ -15,4 +16,31 @@ class UploadUrlResponse(BaseModel):
     upload_url: str
     file_id: str
     object_key: str
+    expires_in: int = 900
+
+class ConfirmUploadResponse(BaseModel):
+    message: str
+    file_id: str
+    size: int
+    status: str
+
+class FileItemOut(BaseModel):
+    id: str
+    name: str
+    is_folder: bool
+    size: int
+    content_type: Optional[str] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+class FileListResponse(BaseModel):
+    items: List[FileItemOut]
+    total: int
+    page: int
+    limit: int
+
+class DownloadUrlResponse(BaseModel):
+    download_url: str
     expires_in: int = 900

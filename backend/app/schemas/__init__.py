@@ -18,6 +18,10 @@ from app.schemas.admin import (
 from app.schemas.file import (
     UploadUrlRequest,
     UploadUrlResponse,
+    ConfirmUploadResponse,
+    FileItemOut,
+    FileListResponse,
+    DownloadUrlResponse,
 )
 
 __all__ = [
@@ -36,4 +40,8 @@ __all__ = [
     "AdminPlanUpdateRequest",
     "UploadUrlRequest",
     "UploadUrlResponse",
+    "ConfirmUploadResponse",
+    "FileItemOut",
+    "FileListResponse",
+    "DownloadUrlResponse",
 ]

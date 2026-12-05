@@ -11,7 +11,9 @@ class FileItem(Base):
     parent_id = Column(String(36), ForeignKey("files.id"), nullable=True)
     name = Column(String(255), nullable=False)
     is_folder = Column(Boolean, default=False)
-    size = Column(BigInteger, default=0) # Bytes
+    size = Column(BigInteger, default=0) # Bytes (declared size)
+    actual_size = Column(BigInteger, nullable=True) # Real size verified from MinIO
+    status = Column(String(20), nullable=False, default="pending", server_default="pending") # 'pending' | 'completed'
     object_key = Column(String(500), nullable=True) # S3 prefix: user_<id>/<uuid>
     content_type = Column(String(100), nullable=True)
     deleted_at = Column(DateTime, nullable=True) # Xóa mềm (Thùng rác)
