@@ -1,20 +1,98 @@
 import uuid
 from datetime import datetime
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Literal, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.models.identity import User
 from app.models.storage import FileItem
-from app.schemas.file import UploadUrlRequest, UploadUrlResponse
-from app.services.storage_service import can_upload, generate_presigned_upload_url
+from app.schemas.file import (
+    UploadUrlRequest,
+    UploadUrlResponse,
+    ConfirmUploadResponse,
+    FileItemOut,
+    FileListResponse,
+    DownloadUrlResponse,
+)
+from app.services.storage_service import (
+    BYTES_PER_GB,
+    can_upload,
+    delete_s3_object,
+    generate_presigned_download_url,
+    generate_presigned_upload_url,
+    get_used_storage,
+    get_user_active_plan,
+    head_s3_object,
+)
 
 router = APIRouter(prefix="/files", tags=["Files Management"])
 
 @router.get("/ping")
 def ping():
     return {"module": "files", "status": "ready"}
+
+@router.get(
+    "",
+    response_model=FileListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Lấy danh sách tệp và thư mục đã hoàn tất (FR-10, FR-12)"
+)
+def list_files(
+    parent_id: Optional[str] = Query(None, description="ID thư mục cha (mặc định root)"),
+    page: int = Query(1, ge=1, description="Số trang"),
+    limit: int = Query(50, ge=1, le=100, description="Số lượng mỗi trang"),
+    sort_by: Literal["name", "size", "created_at"] = Query("created_at"),
+    order: Literal["asc", "desc"] = Query("desc"),
+    search: Optional[str] = Query(None, description="Tìm kiếm theo tên tệp"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    query = db.query(FileItem).filter(
+        FileItem.user_id == current_user.id,
+        FileItem.deleted_at.is_(None),
+        FileItem.status == "completed",
+    )
+
+    if parent_id is None:
+        query = query.filter(FileItem.parent_id.is_(None))
+    else:
+        query = query.filter(FileItem.parent_id == parent_id)
+
+    if search:
+        query = query.filter(FileItem.name.ilike(f"%{search.strip()}%"))
+
+    sort_columns = {
+        "name": FileItem.name,
+        "size": func.coalesce(FileItem.actual_size, FileItem.size),
+        "created_at": FileItem.created_at,
+    }
+    sort_col = sort_columns[sort_by]
+    query = query.order_by(sort_col.asc() if order == "asc" else sort_col.desc())
+
+    total = query.count()
+    rows = query.offset((page - 1) * limit).limit(limit).all()
+
+    items = [
+        FileItemOut(
+            id=row.id,
+            name=row.name,
+            is_folder=row.is_folder,
+            size=int(row.actual_size if row.actual_size is not None else row.size),
+            content_type=row.content_type,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
+
+    return FileListResponse(
+        items=items,
+        total=total,
+        page=page,
+        limit=limit,
+    )
 
 @router.post(
     "/upload-url",
@@ -60,7 +138,7 @@ def request_upload_url(
         expires_in=expires_in,
     )
 
-    # 5. Lưu metadata tệp vào PostgreSQL
+    # 5. Lưu metadata tệp vào PostgreSQL với trạng thái pending
     new_file = FileItem(
         id=file_id,
         user_id=current_user.id,
@@ -68,6 +146,7 @@ def request_upload_url(
         name=data.name,
         is_folder=False,
         size=data.size,
+        status="pending",
         object_key=object_key,
         content_type=data.content_type,
         created_at=datetime.utcnow(),
@@ -79,5 +158,126 @@ def request_upload_url(
         upload_url=upload_url,
         file_id=file_id,
         object_key=object_key,
+        expires_in=expires_in,
+    )
+
+@router.post(
+    "/{file_id}/confirm",
+    response_model=ConfirmUploadResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Xác nhận tệp đã upload lên MinIO và kiểm tra lại quota thực tế"
+)
+def confirm_upload(
+    file_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    # 1. Tìm FileItem thuộc quyền sở hữu của current_user (404 nếu không thấy hoặc không sở hữu)
+    file_item = (
+        db.query(FileItem)
+        .filter(
+            FileItem.id == file_id,
+            FileItem.user_id == current_user.id,
+            FileItem.is_folder.is_(False),
+            FileItem.deleted_at.is_(None),
+        )
+        .first()
+    )
+    if not file_item:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy tệp."
+        )
+
+    # 2. Nếu đã xác nhận trước đó -> 409 Conflict
+    if file_item.status == "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Tệp này đã được xác nhận hoàn tất trước đó."
+        )
+
+    # 3. Kiểm tra object thực tế trên MinIO bằng head_object để lấy ContentLength thật
+    actual_size = head_s3_object(file_item.object_key)
+    file_item.actual_size = actual_size
+
+    # 4. Kiểm tra lại quota với dung lượng THỰC TẾ (trừ chính file đang pending này để không đếm trùng)
+    current_usage = get_used_storage(
+        db=db,
+        user_id=current_user.id,
+        exclude_file_id=file_item.id,
+    )
+    plan = get_user_active_plan(db=db, user_id=current_user.id)
+    storage_limit = int(plan.quota_gb) * BYTES_PER_GB
+
+    if current_usage + actual_size > storage_limit:
+        # Gian lận hoặc vượt quota thực tế -> Xóa ngay object trên MinIO và xóa bản ghi DB
+        try:
+            delete_s3_object(file_item.object_key)
+        finally:
+            db.delete(file_item)
+            db.commit()
+
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Quota exceeded upon confirmation. "
+                f"Actual size ({actual_size} bytes) exceeds remaining quota. "
+                f"Uploaded object has been deleted."
+            ),
+        )
+
+    # 5. Hợp lệ -> Chốt trạng thái completed và lưu actual_size
+    file_item.status = "completed"
+    db.commit()
+    db.refresh(file_item)
+
+    return ConfirmUploadResponse(
+        message="Tệp đã được xác nhận thành công.",
+        file_id=file_item.id,
+        size=actual_size,
+        status=file_item.status,
+    )
+
+@router.get(
+    "/{file_id}/download-url",
+    response_model=DownloadUrlResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Cấp Presigned GET URL để tải tệp xuống (FR-09)"
+)
+def request_download_url(
+    file_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    file_item = (
+        db.query(FileItem)
+        .filter(
+            FileItem.id == file_id,
+            FileItem.user_id == current_user.id,
+            FileItem.is_folder.is_(False),
+            FileItem.deleted_at.is_(None),
+        )
+        .first()
+    )
+    if not file_item:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy tệp."
+        )
+
+    if file_item.status != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Tệp chưa hoàn tất tải lên hoặc chưa được xác nhận."
+        )
+
+    expires_in = 900  # 15 phút
+    download_url = generate_presigned_download_url(
+        object_key=file_item.object_key,
+        expires_in=expires_in,
+    )
+
+    return DownloadUrlResponse(
+        download_url=download_url,
         expires_in=expires_in,
     )
