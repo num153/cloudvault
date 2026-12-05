@@ -110,6 +110,7 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
   "limit": 50
 }
 ```
+- **Ghi chú:** API này chỉ trả về các file đã upload thành công (status = completed). Các file đang trong quá trình up (status = pending) sẽ không hiển thị.
 
 ### 2.2. Yêu cầu Presigned URL để Upload
 - **Endpoint:** `POST /files/upload-url`
@@ -133,13 +134,14 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 ```
 
 ### 2.3. Xác nhận Upload hoàn tất
-- **Endpoint:** `POST /files/{id}/complete-upload`
+- **Endpoint:** `POST /files/{id}/confirm`
 - **Response 200 OK:**
 ```json
 {
   "message": "Tệp đã được ghi nhận thành công",
   "file_id": "fil_993821",
-  "size": 52428800
+  "size": 52428800,
+  "status": "completed"
 }
 ```
 
@@ -149,7 +151,7 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 ```json
 {
   "download_url": "http://s3.cloudvault.local/cloudvault-bucket/usr_1029384/uuid_photo.zip?X-Amz-Signature=...",
-  "expires_in": 300
+  "expires_in": 900
 }
 ```
 
