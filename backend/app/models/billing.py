@@ -11,7 +11,7 @@ class Plan(Base):
     quota_gb = Column(Integer, nullable=False)
     price_month = Column(Numeric(12, 2), default=0)
     price_per_extra_gb = Column(Numeric(12, 2), default=0)
-    price_per_egress_gb = Column(Numeric(12, 2), default=0)
+    price_per_egress_gb = Column(Numeric(12, 2), default=0)  # Không sử dụng (egress metering ngoài phạm vi)
     is_active = Column(Boolean, default=True)
 
 class Subscription(Base):

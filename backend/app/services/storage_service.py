@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timedelta
 from typing import Optional
 from fastapi import HTTPException, status
@@ -12,6 +13,7 @@ from app.models.identity import User
 from app.models.storage import FileItem
 from app.models.billing import Plan, Subscription
 
+logger = logging.getLogger(__name__)
 BYTES_PER_GB = 1024 * 1024 * 1024  # 1 GiB = 1,073,741,824 bytes
 
 def _get_s3_public_client():
@@ -90,12 +92,16 @@ def get_user_active_plan(db: Session, user_id: str) -> Plan:
     if active_sub and active_sub.plan and active_sub.plan.is_active:
         return active_sub.plan
 
+    logger.warning(
+        "User %s has no active subscription; falling back to Free plan.",
+        user_id,
+    )
     free_plan = db.query(Plan).filter(Plan.id == "free").first()
     if free_plan:
         return free_plan
 
     # Fallback an toàn nếu DB chưa seed bảng plans
-    return Plan(id="free", name="Free", quota_gb=1, is_active=True)
+    return Plan(id="free", name="Free", quota_gb=1, price_per_extra_gb=0, is_active=True)
 
 def can_upload(
     user: User,
@@ -104,32 +110,11 @@ def can_upload(
     exclude_file_id: Optional[str] = None,
 ) -> bool:
     """
-    Kiểm tra người dùng có đủ dung lượng quota để tải lên tệp kích thước `size` (bytes) hay không.
-    - Nếu vượt quá giới hạn gói -> ném HTTP 403 Forbidden.
-    - Nếu hợp lệ -> trả về True.
+    Re-export từ app.services.quota để tương thích ngược với các module đang import từ storage_service.
     """
-    if size < 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Kích thước tệp không hợp lệ.",
-        )
+    from app.services.quota import can_upload as _quota_can_upload
 
-    current_usage = get_used_storage(db=db, user_id=user.id, exclude_file_id=exclude_file_id)
-    plan = get_user_active_plan(db=db, user_id=user.id)
-    storage_limit = int(plan.quota_gb) * BYTES_PER_GB
-    potential_usage = current_usage + size
-
-    if potential_usage > storage_limit:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                f"Storage quota exceeded. "
-                f"Used: {current_usage} bytes, Requested: {size} bytes, "
-                f"Limit ({plan.name}): {storage_limit} bytes. Please upgrade your plan."
-            ),
-        )
-
-    return True
+    return _quota_can_upload(user=user, size=size, db=db, exclude_file_id=exclude_file_id)
 
 def generate_presigned_upload_url(
     object_key: str,

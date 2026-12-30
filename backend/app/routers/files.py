@@ -17,14 +17,11 @@ from app.schemas.file import (
     FileListResponse,
     DownloadUrlResponse,
 )
+from app.services.quota import can_upload
 from app.services.storage_service import (
-    BYTES_PER_GB,
-    can_upload,
     delete_s3_object,
     generate_presigned_download_url,
     generate_presigned_upload_url,
-    get_used_storage,
-    get_user_active_plan,
     head_s3_object,
 )
 
@@ -200,31 +197,23 @@ def confirm_upload(
     actual_size = head_s3_object(file_item.object_key)
     file_item.actual_size = actual_size
 
-    # 4. Kiểm tra lại quota với dung lượng THỰC TẾ (trừ chính file đang pending này để không đếm trùng)
-    current_usage = get_used_storage(
-        db=db,
-        user_id=current_user.id,
-        exclude_file_id=file_item.id,
-    )
-    plan = get_user_active_plan(db=db, user_id=current_user.id)
-    storage_limit = int(plan.quota_gb) * BYTES_PER_GB
-
-    if current_usage + actual_size > storage_limit:
-        # Gian lận hoặc vượt quota thực tế -> Xóa ngay object trên MinIO và xóa bản ghi DB
-        try:
-            delete_s3_object(file_item.object_key)
-        finally:
-            db.delete(file_item)
-            db.commit()
-
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                f"Quota exceeded upon confirmation. "
-                f"Actual size ({actual_size} bytes) exceeds remaining quota. "
-                f"Uploaded object has been deleted."
-            ),
+    # 4. Kiểm tra lại quota với dung lượng THỰC TẾ qua cùng hàm can_upload (loại trừ chính file đang pending)
+    try:
+        can_upload(
+            user=current_user,
+            size=actual_size,
+            db=db,
+            exclude_file_id=file_item.id,
         )
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_403_FORBIDDEN:
+            # Vượt giới hạn thực tế -> Xóa ngay object trên MinIO và xóa bản ghi DB
+            try:
+                delete_s3_object(file_item.object_key)
+            finally:
+                db.delete(file_item)
+                db.commit()
+        raise exc
 
     # 5. Hợp lệ -> Chốt trạng thái completed và lưu actual_size
     file_item.status = "completed"
