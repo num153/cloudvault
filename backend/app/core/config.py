@@ -1,4 +1,5 @@
 import os
+from typing import Optional
 from pydantic_settings import BaseSettings
 
 class Settings(BaseSettings):
@@ -23,6 +24,15 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY", "cloudvault_super_secret_jwt_key_default_32chars")
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
+
+    # Quota & Overage
+    OVERAGE_MAX_RATIO: int = 2
+
+    # Seed (dev only, set SEED_MOCK_DATA=false on EC2)
+    SEED_MOCK_DATA: bool = False
+    SEED_MOCK_PASSWORD: str = "abc123"
+    ADMIN_EMAIL: str = "admin@cloudvault.com"
+    ADMIN_PASSWORD: Optional[str] = None
 
     @property
     def sync_database_url(self) -> str:

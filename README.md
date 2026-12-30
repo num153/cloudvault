@@ -198,7 +198,7 @@ Thực hiện các bước sau để khởi chạy toàn bộ hệ thống bằn
    ```bash
    cp .env.example .env
    ```
-   *(Mở `.env` và tùy chỉnh các thông số phù hợp nếu cần thiết).*
+   *Mở `.env` và đặt SEED_MOCK_DATA=true (và ADMIN_PASSWORD nếu cần).*
 
 3. **Khởi chạy hệ thống bằng Docker Compose:**
    ```bash

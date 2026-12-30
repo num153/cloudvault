@@ -1,15 +1,42 @@
 # Tài liệu Đặc tả REST API - CloudVault
 
-Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ liệu (Payload) và mã trạng thái trả về của hệ thống CloudVault.
+Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ liệu (Payload), mã trạng thái và trạng thái triển khai thực tế của hệ thống CloudVault.
 
-- **Base URL cục bộ:** `http://localhost:8000/api/v1`
+---
+
+## Quy ước chung
+
+- **Base URL qua Nginx (khuyên dùng):** `http://localhost/api` *(FastAPI nội bộ không có tiền tố `/v1`; nếu gọi trực tiếp cổng Backend thì dùng `http://localhost:8000`)*.
 - **Xác thực:** Bearer Token (JWT) gửi qua header `Authorization: Bearer <access_token>`.
+- **Đơn vị dung lượng:** Thống nhất dùng `bytes` trên toàn bộ API (`1 GB = 1024^3 = 1073741824 bytes`).
+- **Định dạng thời gian:** ISO 8601 UTC (ví dụ `2026-12-24T00:00:00`).
+- **Định dạng ID & Key thực tế:**
+  - User ID: `usr_<12 hex>` (ví dụ `usr_5300e1295492`)
+  - File / Folder ID: `fil_<12 hex>`
+  - Subscription ID: `sub_<12 hex>`
+  - Plan ID: `free`, `basic`, `pro`
+  - Bucket S3 dùng chung: `cloudvault-data`
+  - Object Key: `user_<user_id>/<file_id>_<filename>` (ví dụ `user_usr_5300e1295492/fil_1234567890ab_report.pdf`)
+- **Định dạng lỗi chuẩn:**
+  ```json
+  {
+    "detail": "Thông báo lỗi mô tả nguyên nhân",
+    "code": "OPTIONAL_ERROR_CODE"
+  }
+  ```
+- **Ý nghĩa các mã trạng thái HTTP:**
+  - `401 Unauthorized`: Thiếu token, token sai chữ ký, đã hết hạn hoặc tài khoản không ở trạng thái `active`.
+  - `403 Forbidden`: Không đủ quyền (ví dụ user thường gọi API Admin) hoặc vượt quá hạn mức dung lượng cho phép.
+  - `404 Not Found`: Tài nguyên không tồn tại **hoặc** không thuộc quyền sở hữu của bạn (ẩn sự tồn tại để đảm bảo cô lập tenant).
+  - `409 Conflict`: Xung đột trạng thái nghiệp vụ (ví dụ: file chưa hoàn tất upload, đã xác nhận trước đó, đang ở sẵn gói muốn đổi hoặc không thể hạ cấp).
+  - `422 Unprocessable Entity`: Dữ liệu đầu vào sai định dạng theo schema Pydantic.
+- **Quy ước trạng thái (lowercase):** `role` (`user` / `admin`), `user.status` (`active` / `suspended`), `file.status` (`pending` / `completed`), `subscription.status` (`active` / `cancelled` / `expired`), `invoice.status` (`unpaid` / `paid` / `overdue` — *lưu ý: model `Invoice` hiện tại đang đặt giá trị mặc định `"UNPAID"` viết hoa, sẽ thống nhất khi triển khai module Billing*).
 
 ---
 
 ## 1. Authentication & Users (`/auth`)
 
-### 1.1. Đăng ký tài khoản
+### 1.1. Đăng ký tài khoản — `[Đã có]`
 - **Endpoint:** `POST /auth/register`
 - **Request Body:**
 ```json
@@ -22,18 +49,22 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 - **Response 201 Created:**
 ```json
 {
-  "message": "Đăng ký thành công",
+  "message": "Đăng ký tài khoản thành công!",
   "user": {
-    "id": "usr_1029384",
+    "id": "usr_5300e1295492",
     "email": "user@example.com",
     "full_name": "Nguyen Van A",
     "role": "user",
-    "plan": "Free"
+    "status": "active",
+    "storage_prefix": "user_usr_5300e1295492/",
+    "created_at": "2026-12-24T00:00:00",
+    "current_plan": "Free"
   }
 }
 ```
+- **Lỗi:** `400` nếu email đã tồn tại.
 
-### 1.2. Đăng nhập
+### 1.2. Đăng nhập — `[Đã có]`
 - **Endpoint:** `POST /auth/login`
 - **Request Body:**
 ```json
@@ -46,116 +77,121 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 ```json
 {
   "access_token": "eyJhbGciOiJIUzI1NiIsIn...",
-  "token_type": "bearer",
-  "expires_in": 86400,
-  "user": {
-    "id": "usr_1029384",
-    "email": "user@example.com",
-    "full_name": "Nguyen Van A",
-    "role": "user"
-  }
+  "token_type": "bearer"
 }
 ```
+- **Lỗi:** `401` sai email/mật khẩu; `403` tài khoản không ở trạng thái `active`.
 
-### 1.3. Lấy thông tin tài khoản hiện tại
+### 1.3. Lấy thông tin tài khoản hiện tại — `[Đã có]`
 - **Endpoint:** `GET /auth/me`
 - **Headers:** `Authorization: Bearer <token>`
 - **Response 200 OK:**
 ```json
 {
-  "id": "usr_1029384",
+  "id": "usr_5300e1295492",
   "email": "user@example.com",
   "full_name": "Nguyen Van A",
   "role": "user",
-  "quota_limit_bytes": 1073741824,
-  "quota_used_bytes": 245600000
+  "status": "active",
+  "storage_prefix": "user_usr_5300e1295492/",
+  "created_at": "2026-12-24T00:00:00"
 }
 ```
+> *Ghi chú: API `/auth/me` không trả về thông tin dung lượng; vui lòng gọi `GET /usage` để xem dung lượng đã dùng và hạn mức gói.*
 
 ---
 
 ## 2. Quản lý Tệp và Thư mục (`/files`, `/folders`)
 
-### 2.1. Lấy danh sách tệp & thư mục
+### Luồng Upload chuẩn (Presigned PUT URL)
+1. Frontend gọi `POST /files/upload-url` kèm `name`, `size`, `content_type`, `parent_id` → nhận `upload_url` và `file_id` (lúc này bản ghi DB có `status = "pending"`).
+2. Frontend thực hiện HTTP `PUT` đẩy nội dung tệp trực tiếp lên `upload_url` (đi qua Nginx tới bucket `cloudvault-data`). **Bắt buộc** gửi đúng header `Content-Type` khớp với `content_type` đã khai báo ở bước 1.
+3. Ngay khi `PUT` thành công (`200 OK`), Frontend **tự động** gọi `POST /files/{file_id}/confirm` (không cần thao tác thêm từ người dùng) để Backend kiểm tra dung lượng thực tế trên MinIO và chốt `status = "completed"`.
+4. Nếu bước `PUT` thất bại hoặc bị người dùng hủy giữa chừng, Frontend **không** gọi `confirm` (bản ghi `pending` chỉ tạm giữ chỗ tối đa 1 giờ rồi tự hết hiệu lực tính quota và không hiển thị trong `GET /files`).
+
+### 2.1. Lấy danh sách tệp & thư mục — `[Đã có]`
 - **Endpoint:** `GET /files`
+- **Lưu ý thực tế:** Chỉ trả về các mục có `status = "completed"` và `deleted_at IS NULL`; trường `size` trả về dung lượng thực tế (`actual_size` nếu có, fallback `size`).
 - **Query Params:**
-  - `parent_id` (optional): ID thư mục cha (mặc định null = root)
-  - `page` (int, default 1)
-  - `limit` (int, default 50)
-  - `sort_by` (name | size | created_at)
-  - `order` (asc | desc)
+  - `parent_id` (optional): ID thư mục cha (mặc định `null` = root)
+  - `page` (int, mặc định `1`)
+  - `limit` (int, mặc định `50`, tối đa `100`)
+  - `sort_by` (`name` | `size` | `created_at`, mặc định `created_at`)
+  - `order` (`asc` | `desc`, mặc định `desc`)
   - `search` (optional string): tìm kiếm theo tên tệp
 - **Response 200 OK:**
 ```json
 {
   "items": [
     {
-      "id": "fil_884920",
+      "id": "fil_884920a1b2c3",
       "name": "BaoCaoCuoiKy.pdf",
       "is_folder": false,
       "size": 1548290,
       "content_type": "application/pdf",
-      "created_at": "2026-11-19T20:00:00Z"
-    },
-    {
-      "id": "fld_110293",
-      "name": "TaiLieuHocTap",
-      "is_folder": true,
-      "size": 0,
-      "created_at": "2026-11-18T10:00:00Z"
+      "created_at": "2026-12-24T00:00:00"
     }
   ],
-  "total": 2,
+  "total": 1,
   "page": 1,
   "limit": 50
 }
 ```
-- **Ghi chú:** API này chỉ trả về các file đã upload thành công (status = completed). Các file đang trong quá trình up (status = pending) sẽ không hiển thị.
 
-### 2.2. Yêu cầu Presigned URL để Upload
+### 2.2. Yêu cầu Presigned URL để Upload — `[Đã có]`
 - **Endpoint:** `POST /files/upload-url`
 - **Request Body:**
 ```json
 {
-  "name": "photo_backup.zip",
-  "size": 52428800,
-  "content_type": "application/zip",
+  "name": "report.pdf",
+  "size": 1048576,
+  "content_type": "application/pdf",
   "parent_id": null
 }
 ```
-- **Xử lý:** Backend kiểm tra dung lượng còn lại so với Quota. Nếu vượt mức -> trả về `403 Forbidden` kèm thông báo.
 - **Response 200 OK:**
 ```json
 {
-  "upload_url": "http://s3.cloudvault.local/cloudvault-bucket/usr_1029384/uuid_photo.zip?X-Amz-Signature=...",
-  "file_id": "fil_993821",
+  "upload_url": "http://localhost/cloudvault-data/user_usr_5300e1295492/fil_884920a1b2c3_report.pdf?X-Amz-Algorithm=...",
+  "file_id": "fil_884920a1b2c3",
+  "object_key": "user_usr_5300e1295492/fil_884920a1b2c3_report.pdf",
   "expires_in": 900
 }
 ```
+- **Lỗi:**
+  - `403 Forbidden`: Vượt giới hạn tối đa (`max_bytes`) của gói hiện tại.
+  - `404 Not Found`: `parent_id` không tồn tại hoặc không phải thư mục thuộc sở hữu của bạn.
 
-### 2.3. Xác nhận Upload hoàn tất
-- **Endpoint:** `POST /files/{id}/confirm`
+### 2.3. Xác nhận Upload hoàn tất — `[Đã có]`
+- **Endpoint:** `POST /files/{file_id}/confirm`
 - **Response 200 OK:**
 ```json
 {
-  "message": "Tệp đã được ghi nhận thành công",
-  "file_id": "fil_993821",
-  "size": 52428800,
+  "message": "Tệp đã được xác nhận thành công.",
+  "file_id": "fil_884920a1b2c3",
+  "size": 1048576,
   "status": "completed"
 }
 ```
+- **Lỗi:**
+  - `404 Not Found`: Tệp không tồn tại / không thuộc sở hữu của bạn, **hoặc** object chưa được tải lên MinIO.
+  - `409 Conflict`: Tệp đã được xác nhận `completed` trước đó *(lưu ý: code hiện tại trả `409` khi gọi lặp lại confirm và trả `404` khi object chưa có trên MinIO)*.
+  - `403 Forbidden`: Dung lượng thực tế trên MinIO vượt quá giới hạn tối đa của gói (tệp trên MinIO và bản ghi DB sẽ bị xóa ngay lập tức).
 
-### 2.4. Yêu cầu Presigned URL để Download
-- **Endpoint:** `GET /files/{id}/download-url`
+### 2.4. Yêu cầu Presigned URL để Download — `[Đã có]`
+- **Endpoint:** `GET /files/{file_id}/download-url`
 - **Response 200 OK:**
 ```json
 {
-  "download_url": "http://s3.cloudvault.local/cloudvault-bucket/usr_1029384/uuid_photo.zip?X-Amz-Signature=...",
+  "download_url": "http://localhost/cloudvault-data/user_usr_5300e1295492/fil_884920a1b2c3_report.pdf?X-Amz-Algorithm=...",
   "expires_in": 900
 }
 ```
+- **Lỗi:**
+  - `404 Not Found`: Tệp không tồn tại, là thư mục, hoặc không thuộc sở hữu của bạn.
+  - `409 Conflict`: Tệp đang ở trạng thái `pending`, chưa xác nhận hoàn tất upload.
 
-### 2.5. Tạo thư mục mới
+### 2.5. Tạo thư mục mới — `[Dự kiến]`
 - **Endpoint:** `POST /folders`
 - **Request Body:**
 ```json
@@ -165,8 +201,8 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 }
 ```
 
-### 2.6. Xóa tệp hoặc thư mục
-- **Endpoint:** `DELETE /files/{id}`
+### 2.6. Xóa tệp hoặc thư mục — `[Dự kiến]`
+- **Endpoint:** `DELETE /files/{file_id}`
 - **Response 200 OK:**
 ```json
 {
@@ -178,12 +214,12 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 
 ## 3. Chia sẻ tệp (`/shares`)
 
-### 3.1. Tạo link chia sẻ
+### 3.1. Tạo link chia sẻ — `[Dự kiến]`
 - **Endpoint:** `POST /shares`
 - **Request Body:**
 ```json
 {
-  "file_id": "fil_884920",
+  "file_id": "fil_884920a1b2c3",
   "expires_in_hours": 24,
   "password": null
 }
@@ -191,13 +227,16 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 - **Response 201 Created:**
 ```json
 {
-  "share_url": "http://cloudvault.local/s/sh_928fka819a",
+  "share_url": "http://localhost/s/sh_928fka819a",
   "token": "sh_928fka819a",
-  "expires_at": "2026-11-20T20:00:00Z"
+  "expires_at": "2026-12-25T00:00:00"
 }
 ```
 
-### 3.2. Truy cập tệp từ link chia sẻ công khai
+### 3.2. Thu hồi link chia sẻ — `[Dự kiến]`
+- **Endpoint:** `DELETE /shares/{share_id}`
+
+### 3.3. Truy cập tệp từ link chia sẻ công khai — `[Dự kiến]`
 - **Endpoint:** `GET /s/{token}`
 - **Headers:** Không yêu cầu đăng nhập.
 - **Response 200 OK:**
@@ -205,79 +244,156 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 {
   "file_name": "BaoCaoCuoiKy.pdf",
   "file_size": 1548290,
-  "download_url": "http://s3.cloudvault.local/...",
+  "download_url": "http://localhost/cloudvault-data/...",
   "has_password": false
 }
 ```
 
 ---
 
-## 4. Gói cước & Đo lường (`/plans`, `/usage`)
+## 4. Gói cước, Thuê bao & Dung lượng (`/plans`, `/subscription`, `/usage`)
 
-### 4.1. Danh sách các gói cước
-- **Endpoint:** `GET /plans`
+### 4.1. Danh sách các gói cước — `[Đã có]`
+- **Endpoint:** `GET /plans` *(Công khai, không cần đăng nhập; chỉ trả về các gói `is_active = true`, sắp xếp theo `quota_gb` tăng dần)*.
 - **Response 200 OK:**
 ```json
 [
   {
-    "id": "plan_free",
+    "id": "free",
     "name": "Free",
     "quota_gb": 1,
+    "max_quota_gb": 1,
     "price_month": 0,
     "price_per_extra_gb": 0,
-    "price_per_egress_gb": 0
+    "can_overage": false,
+    "is_active": true
   },
   {
-    "id": "plan_basic",
+    "id": "basic",
     "name": "Basic",
     "quota_gb": 20,
+    "max_quota_gb": 40,
     "price_month": 50000,
-    "price_per_extra_gb": 2000,
-    "price_per_egress_gb": 1000
+    "price_per_extra_gb": 3000,
+    "can_overage": true,
+    "is_active": true
   },
   {
-    "id": "plan_pro",
+    "id": "pro",
     "name": "Pro",
     "quota_gb": 100,
+    "max_quota_gb": 200,
     "price_month": 200000,
-    "price_per_extra_gb": 2000,
-    "price_per_egress_gb": 1000
+    "price_per_extra_gb": 3000,
+    "can_overage": true,
+    "is_active": true
   }
 ]
 ```
 
-### 4.2. Xem mức sử dụng hiện tại
+### 4.2. Xem mức sử dụng hiện tại — `[Đã có]`
 - **Endpoint:** `GET /usage`
+- **Headers:** `Authorization: Bearer <token>`
 - **Response 200 OK:**
 ```json
 {
-  "storage_bytes_used": 154829000,
-  "storage_quota_bytes": 1073741824,
-  "egress_bytes_this_month": 45000000,
-  "requests_count_this_month": 128
+  "plan_name": "Basic",
+  "storage_bytes_used": 1073741824,
+  "storage_quota_bytes": 21474836480,
+  "storage_max_bytes": 42949672960,
+  "storage_overage_bytes": 0,
+  "storage_remaining_bytes": 41875931136,
+  "percent_used": 5.0,
+  "can_overage": true
 }
 ```
+
+### 4.3. Xem gói đăng ký hiện tại — `[Đã có]`
+- **Endpoint:** `GET /subscription`
+- **Headers:** `Authorization: Bearer <token>`
+- **Response 200 OK:**
+```json
+{
+  "plan_id": "free",
+  "plan_name": "Free",
+  "status": "active",
+  "start_date": "2026-12-24T00:00:00"
+}
+```
+
+### 4.4. Đổi gói dịch vụ (nâng cấp / hạ cấp) — `[Đã có]`
+- **Endpoint:** `POST /subscription/change` *(có hiệu lực ngay lập tức)*
+- **Headers:** `Authorization: Bearer <token>`
+- **Request Body:**
+```json
+{
+  "plan_id": "basic"
+}
+```
+- **Response 200 OK:** Trả về giống `GET /subscription` cho gói mới vừa tạo (`status: "active"`).
+- **Lỗi:**
+  - `404 Not Found`: `plan_id` không tồn tại hoặc không `active`.
+  - `409 Conflict` (`code: "ALREADY_ON_PLAN"`): Người dùng đang ở gói này.
+  - `409 Conflict` (`code: "DOWNGRADE_NOT_ALLOWED"`): Dung lượng đang dùng vượt quá `quota_bytes` của gói đích:
+    ```json
+    {
+      "detail": "Không thể hạ cấp xuống gói Free vì dung lượng đang dùng (...) vượt quá hạn mức gói đích (...).",
+      "code": "DOWNGRADE_NOT_ALLOWED",
+      "used_bytes": 2147483648,
+      "target_quota_bytes": 1073741824
+    }
+    ```
 
 ---
 
 ## 5. Hóa đơn & Thanh toán Sandbox (`/invoices`, `/payments`)
 
-### 5.1. Danh sách hóa đơn của người dùng
+### 5.1. Danh sách hóa đơn của người dùng — `[Dự kiến]`
 - **Endpoint:** `GET /invoices`
 - **Response 200 OK:**
 ```json
 [
   {
-    "id": "inv_202611_01",
-    "period": "2026-11",
-    "amount": 50000,
-    "status": "UNPAID",
-    "due_date": "2026-12-05T00:00:00Z"
+    "id": "inv_202612_01",
+    "period_start": "2026-12-01T00:00:00",
+    "period_end": "2026-12-31T23:59:59",
+    "amount": 53000,
+    "status": "unpaid",
+    "due_date": "2027-01-05T00:00:00"
   }
 ]
 ```
 
-### 5.2. Khởi tạo thanh toán hóa đơn
+### 5.2. Chi tiết hóa đơn — `[Dự kiến]`
+- **Endpoint:** `GET /invoices/{id}`
+- **Quy tắc tính:** `tổng = phí gói + phí vượt` (gồm tối đa 2 loại dòng trong `items[]`: phí gói cố định và phí vượt dung lượng).
+- **Response 200 OK:**
+```json
+{
+  "id": "inv_202612_01",
+  "period_start": "2026-12-01T00:00:00",
+  "period_end": "2026-12-31T23:59:59",
+  "amount": 53000,
+  "status": "unpaid",
+  "due_date": "2027-01-05T00:00:00",
+  "items": [
+    {
+      "description": "Phí gói Basic tháng 12/2026",
+      "quantity": 1,
+      "unit_price": 50000,
+      "amount": 50000
+    },
+    {
+      "description": "Phí vượt dung lượng trung bình (1 GB)",
+      "quantity": 1,
+      "unit_price": 3000,
+      "amount": 3000
+    }
+  ]
+}
+```
+
+### 5.3. Khởi tạo thanh toán hóa đơn — `[Dự kiến]`
 - **Endpoint:** `POST /invoices/{id}/pay`
 - **Request Body:**
 ```json
@@ -292,16 +408,38 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 }
 ```
 
-### 5.3. Callback / Webhook nhận kết quả thanh toán
+### 5.4. Callback / Webhook nhận kết quả thanh toán — `[Dự kiến]`
 - **Endpoint:** `POST /payments/callback`
-- **Xử lý:** Xác thực checksum từ cổng thanh toán, cập nhật trạng thái hóa đơn sang `PAID`.
+- **Xử lý:** Xác thực checksum từ cổng thanh toán, cập nhật trạng thái hóa đơn sang `paid`. *(Lưu ý: Định dạng payload callback cụ thể phụ thuộc vào cổng thanh toán được chọn và sẽ do người phụ trách Billing chốt lại).*
 
 ---
 
 ## 6. API Quản trị viên (`/admin`)
 
-- Yêu cầu token có vai trò `role: "admin"`.
-- `GET /admin/users`: Danh sách tất cả người dùng, trạng thái và dung lượng đã dùng.
-- `PATCH /admin/users/{id}`: Khóa / mở khóa tài khoản người dùng (`status: "active" | "suspended"`).
-- `CRUD /admin/plans`: Tạo, cập nhật hoặc vô hiệu hóa các gói dịch vụ.
-- `GET /admin/stats`: Báo cáo tổng thể: số người dùng đăng ký, tổng dung lượng tệp lưu trữ, tổng doanh thu dự kiến trong tháng.
+> Tất cả endpoint bên dưới đều yêu cầu JWT hợp lệ với `role: "admin"` (`401` nếu chưa xác thực, `403` nếu là `user` thường).
+
+- `GET /admin/users` — `[Đã có]`: Danh sách người dùng có phân trang (`page`, `limit`, `search`).
+- `PATCH /admin/users/{user_id}` — `[Đã có]`: Cập nhật `status` (`active` | `inactive` | `suspended`) hoặc `role` (`user` | `admin`).
+- `GET /admin/stats` — `[Đã có]`: Thống kê tổng quan (`total_users`, `active_users`, `total_files`, `total_storage_bytes`, `total_revenue`).
+- `GET /admin/plans` — `[Đã có]`: Danh sách tất cả gói dịch vụ.
+- `POST /admin/plans` — `[Đã có]`: Tạo gói dịch vụ mới.
+- `PATCH /admin/plans/{plan_id}` — `[Đã có]`: Cập nhật gói dịch vụ.
+- `DELETE /admin/plans/{plan_id}` — `[Đã có]`: Xóa gói hoặc chuyển `is_active = false` nếu đang có subscription sử dụng.
+
+---
+
+## 7. Tài khoản test (chỉ dùng khi dev)
+
+> ⚠️ **Cảnh báo bảo mật:** Các tài khoản dưới đây chỉ được tạo khi `SEED_MOCK_DATA=true`. **Trên môi trường EC2 / production, BẮT BUỘC đặt `SEED_MOCK_DATA=false`** và thiết lập `ADMIN_PASSWORD` riêng.
+
+Mật khẩu mặc định khi dev được cấu hình qua `SEED_MOCK_PASSWORD` (mặc định `abc123`).
+
+| Email | Role | Gói | Trạng thái | Mục đích kiểm thử |
+| --- | --- | --- | --- | --- |
+| `admin@cloudvault.com` | `admin` | Free | `active` | Quản trị viên (`/admin/*`) |
+| `free@test.com` | `user` | Free | `active` | User gói Free thông thường |
+| `free2@test.com` | `user` | Free | `active` | Kiểm tra cô lập dữ liệu (tenant isolation) |
+| `basic@test.com` | `user` | Basic | `active` | Kiểm tra gói trả phí 20 GB (cap 40 GB) |
+| `pro@test.com` | `user` | Pro | `active` | Kiểm tra gói trả phí 100 GB (cap 200 GB) |
+| `nearfull@test.com` | `user` | Free | `active` | Đã dùng sẵn ~0.95 GB (`fake-large-file.bin` giả lập quota, tải xuống sẽ lỗi) |
+| `locked@test.com` | `user` | Free | `suspended` | Kiểm tra từ chối đăng nhập/token tài khoản bị khóa |

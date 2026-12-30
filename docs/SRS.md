@@ -44,7 +44,7 @@ Ngoài phạm vi (phiên bản này): đồng bộ desktop/mobile, chỉnh sửa
 
 ### 2.1 Góc nhìn sản phẩm
 
-CloudVault hoạt động như một dịch vụ lưu trữ đám mây thu nhỏ, tương tự Google Drive/Dropbox ở lớp người dùng, và S3 ở lớp hạ tầng. Hệ thống triển khai hoàn toàn trên AWS (tài khoản AWS Academy Learner Lab), đóng gói bằng Docker Compose.
+CloudVault là dịch vụ SaaS lưu trữ đám mây, xây dựng trên hạ tầng IaaS của AWS. CloudVault hoạt động như một dịch vụ lưu trữ đám mây thu nhỏ, tương tự Google Drive/Dropbox ở lớp người dùng, và S3 ở lớp hạ tầng. Hệ thống triển khai hoàn toàn trên AWS (tài khoản AWS Academy Learner Lab), đóng gói bằng Docker Compose.
 
 ### 2.2 Nhóm người dùng
 
@@ -120,7 +120,7 @@ CloudVault hoạt động như một dịch vụ lưu trữ đám mây thu nhỏ
 | Mã | Yêu cầu | Ưu tiên |
 | --- | --- | --- |
 | FR-24 | Ghi nhận dung lượng lưu trữ của từng người dùng, cập nhật khi upload/xóa. | M |
-| FR-25 | Ghi nhận lưu lượng tải xuống (egress) và số request của từng người dùng. | S |
+| FR-25 | ~~Ghi nhận lưu lượng tải xuống (egress) và số request của từng người dùng.~~ *(Ngoài phạm vi — đã loại bỏ)* | - |
 | FR-26 | Job định kỳ (ví dụ hằng ngày) chốt số liệu usage vào bảng thống kê theo ngày/tháng. | M |
 | FR-27 | Người dùng xem biểu đồ usage theo thời gian. | S |
 
@@ -128,7 +128,7 @@ CloudVault hoạt động như một dịch vụ lưu trữ đám mây thu nhỏ
 
 | Mã | Yêu cầu | Ưu tiên |
 | --- | --- | --- |
-| FR-28 | Cuối mỗi chu kỳ (tháng), hệ thống tự sinh hóa đơn gồm: phí gói + phí vượt mức (dung lượng, egress) theo bảng giá. | M |
+| FR-28 | Cuối mỗi chu kỳ (tháng), hệ thống tự sinh hóa đơn gồm: phí gói + phí vượt mức dung lượng theo bảng giá. | M |
 | FR-29 | Người dùng xem danh sách hóa đơn và chi tiết từng khoản. | M |
 | FR-30 | Thanh toán hóa đơn qua cổng sandbox (VNPay/MoMo sandbox hoặc Stripe test mode); cập nhật trạng thái Paid/Unpaid. | M |
 | FR-31 | Hóa đơn quá hạn: khóa upload (chỉ cho phép tải xuống) hoặc tạm khóa tài khoản. | S |
@@ -269,19 +269,17 @@ Các màn hình chính: Trang chủ/Bảng giá, Đăng ký, Đăng nhập, Trì
 - **Tác nhân:** Admin.
 - **Luồng chính:** Đăng nhập admin → xem danh sách người dùng → khóa/mở khóa; tạo/sửa gói dịch vụ.
 
-## 9. Quy tắc nghiệp vụ và công thức tính phí (đề xuất)
+## 9. Quy tắc nghiệp vụ và công thức tính phí (đã chốt)
 
-| Gói | Dung lượng | Phí tháng |
-| --- | --- | --- |
-| Free | 1 GB | 0 |
-| Basic | 20 GB | 50.000 VND |
-| Pro | 100 GB | 200.000 VND |
+| Gói | Dung lượng (Quota) | Giới hạn tối đa (Cap) | Phí tháng | Cho phép vượt mức |
+| --- | --- | --- | --- | --- |
+| Free | 1 GB | 1 GB | 0 VND | Không |
+| Basic | 20 GB | 40 GB | 50.000 VND | Có (tối đa 2x quota) |
+| Pro | 100 GB | 200 GB | 200.000 VND | Có (tối đa 2x quota) |
 
-- Phí vượt dung lượng: 2.000 VND mỗi GB mỗi tháng (tính theo dung lượng trung bình ngày trong tháng).
-- Phí egress: miễn phí 5 GB đầu, sau đó 1.000 VND mỗi GB.
-- Gói Free không cho phép vượt quota (chặn upload); gói trả phí cho phép vượt mức và tính phí.
-- **Tổng hóa đơn** = phí gói + phí vượt dung lượng + phí egress vượt mức.
-- Các con số trên chỉ là ví dụ, nhóm điều chỉnh khi chốt thiết kế.
+- Phí vượt dung lượng: **3.000 VND** mỗi GB mỗi tháng (tính theo dung lượng trung bình ngày trong tháng).
+- Gói Free không cho phép vượt quota (chặn upload khi đạt 1 GB); gói trả phí cho phép vượt mức tối đa 2 lần quota và tính phí vượt mức, vượt quá giới hạn tối đa (Cap) sẽ bị chặn upload.
+- **Tổng hóa đơn** = phí gói + phí vượt dung lượng.
 
 ## 10. Tiêu chí nghiệm thu
 
