@@ -1,3 +1,7 @@
+import asyncio
+import logging
+from datetime import datetime, timedelta
+from typing import Optional
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
@@ -5,7 +9,7 @@ from sqlalchemy.orm import Session
 import boto3
 
 from app.core.config import settings
-from app.core.database import engine, Base, get_db
+from app.core.database import engine, Base, SessionLocal, get_db
 import app.models  # load all models into Base
 
 from app.routers.auth import router as auth_router
@@ -49,14 +53,55 @@ app.include_router(usage_router)
 app.include_router(invoices_router)
 app.include_router(payments_router)
 
+logger = logging.getLogger(__name__)
+_usage_scheduler_task: Optional[asyncio.Task] = None
+
+
+async def _daily_usage_scheduler_loop() -> None:
+    """
+    Vòng lặp nền đơn giản chạy lúc 00:05 UTC hằng ngày để chốt bảng usage_daily.
+    """
+    from app.services.metering import snapshot_daily_usage
+
+    while True:
+        now = datetime.utcnow()
+        next_run = (now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+        sleep_seconds = max(60.0, (next_run - now).total_seconds())
+        await asyncio.sleep(sleep_seconds)
+
+        db = SessionLocal()
+        try:
+            snapshot_daily_usage(db=db)
+        except Exception as exc:
+            db.rollback()
+            logger.error("[Metering Scheduler Error] %s", exc)
+        finally:
+            db.close()
+
+
 @app.on_event("startup")
-def on_startup():
+async def on_startup():
+    global _usage_scheduler_task
     # Tự động seed dữ liệu mẫu (3 gói dịch vụ & admin) nếu chưa có
     try:
         from seed import seed
         seed()
     except Exception as e:
         print(f"[Startup Seed Warning] {e}")
+
+    if _usage_scheduler_task is None or _usage_scheduler_task.done():
+        _usage_scheduler_task = asyncio.create_task(_daily_usage_scheduler_loop())
+
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    global _usage_scheduler_task
+    if _usage_scheduler_task and not _usage_scheduler_task.done():
+        _usage_scheduler_task.cancel()
+        try:
+            await _usage_scheduler_task
+        except asyncio.CancelledError:
+            pass
 
 @app.get("/")
 def read_root():

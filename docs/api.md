@@ -164,7 +164,7 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 
 ### 2.3. Xác nhận Upload hoàn tất — `[Đã có]`
 - **Endpoint:** `POST /files/{file_id}/confirm`
-- **Response 200 OK:**
+- **Response 200 OK:** (Idempotent: gọi lại nhiều lần trên tệp đã `completed` vẫn trả `200 OK`)
 ```json
 {
   "message": "Tệp đã được xác nhận thành công.",
@@ -174,8 +174,8 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 }
 ```
 - **Lỗi:**
-  - `404 Not Found`: Tệp không tồn tại / không thuộc sở hữu của bạn, **hoặc** object chưa được tải lên MinIO.
-  - `409 Conflict`: Tệp đã được xác nhận `completed` trước đó *(lưu ý: code hiện tại trả `409` khi gọi lặp lại confirm và trả `404` khi object chưa có trên MinIO)*.
+  - `404 Not Found`: Tệp không tồn tại hoặc không thuộc sở hữu của bạn.
+  - `409 Conflict`: Tệp chưa được tải lên MinIO (chưa hoàn tất bước `PUT`).
   - `403 Forbidden`: Dung lượng thực tế trên MinIO vượt quá giới hạn tối đa của gói (tệp trên MinIO và bản ghi DB sẽ bị xóa ngay lập tức).
 
 ### 2.4. Yêu cầu Presigned URL để Download — `[Đã có]`
