@@ -186,15 +186,28 @@ def confirm_upload(
             detail="Không tìm thấy tệp."
         )
 
-    # 2. Nếu đã xác nhận trước đó -> 409 Conflict
+    # 2. Nếu đã xác nhận trước đó -> 200 OK (idempotent)
     if file_item.status == "completed":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Tệp này đã được xác nhận hoàn tất trước đó."
+        confirmed_size = int(
+            file_item.actual_size if file_item.actual_size is not None else file_item.size
+        )
+        return ConfirmUploadResponse(
+            message="Tệp đã được xác nhận trước đó.",
+            file_id=file_item.id,
+            size=confirmed_size,
+            status=file_item.status,
         )
 
-    # 3. Kiểm tra object thực tế trên MinIO bằng head_object để lấy ContentLength thật
-    actual_size = head_s3_object(file_item.object_key)
+    # 3. Kiểm tra object thực tế trên MinIO bằng head_object; chưa có trên storage -> 409 Conflict
+    try:
+        actual_size = head_s3_object(file_item.object_key)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_404_NOT_FOUND:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Tệp chưa được tải lên hệ thống lưu trữ. Vui lòng hoàn tất upload trước khi xác nhận.",
+            )
+        raise exc
     file_item.actual_size = actual_size
 
     # 4. Kiểm tra lại quota với dung lượng THỰC TẾ qua cùng hàm can_upload (loại trừ chính file đang pending)
