@@ -461,15 +461,89 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 
 ## 6. API Quản trị viên (`/admin`)
 
-> Tất cả endpoint bên dưới đều yêu cầu JWT hợp lệ với `role: "admin"` (`401` nếu chưa xác thực, `403` nếu là `user` thường).
+> Tất cả endpoint bên dưới (kể cả `GET /admin/ping`) đều được bảo vệ ở cấp router bằng `require_admin` (`401` nếu thiếu/lỗi token, `403` nếu là `user` thường).
 
-- `GET /admin/users` — `[Đã có]`: Danh sách người dùng có phân trang (`page`, `limit`, `search`).
-- `PATCH /admin/users/{user_id}` — `[Đã có]`: Cập nhật `status` (`active` | `inactive` | `suspended`) hoặc `role` (`user` | `admin`).
-- `GET /admin/stats` — `[Đã có]`: Thống kê tổng quan (`total_users`, `active_users`, `total_files`, `total_storage_bytes`, `total_revenue`).
-- `GET /admin/plans` — `[Đã có]`: Danh sách tất cả gói dịch vụ.
-- `POST /admin/plans` — `[Đã có]`: Tạo gói dịch vụ mới.
-- `PATCH /admin/plans/{plan_id}` — `[Đã có]`: Cập nhật gói dịch vụ.
-- `DELETE /admin/plans/{plan_id}` — `[Đã có]`: Xóa gói hoặc chuyển `is_active = false` nếu đang có subscription sử dụng.
+### 6.0. Kiểm tra kết nối Admin — `[Đã có]`
+- **Endpoint:** `GET /admin/ping`
+- **Response 200 OK:** `{"module": "admin", "status": "ready"}`
+
+### 6.1. Danh sách & tìm kiếm người dùng — `[Đã có]`
+- **Endpoint:** `GET /admin/users`
+- **Query Params:** `page` (`>= 1`, mặc định `1`), `limit` (`1..100`, mặc định `20`), `search` (tìm không phân biệt hoa/thường theo `email` hoặc `full_name`).
+- **Response 200 OK:**
+```json
+{
+  "items": [
+    {
+      "id": "usr_5300e1295492",
+      "email": "free@test.com",
+      "full_name": "Free User",
+      "role": "user",
+      "status": "active",
+      "created_at": "2026-12-30T00:00:00",
+      "plan_name": "Free",
+      "storage_bytes_used": 0
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "limit": 20
+}
+```
+- **Lỗi:** `401`, `403`, `422` (tham số `page`/`limit` ngoài giới hạn).
+
+### 6.2. Khóa / mở khóa hoặc đổi vai trò người dùng — `[Đã có]`
+- **Endpoint:** `PATCH /admin/users/{user_id}`
+- **Request Body:** Ít nhất 1 trường (`status`: `"active" | "suspended"`, `role`: `"user" | "admin"`).
+```json
+{
+  "status": "suspended"
+}
+```
+- **Response 200 OK:** Trả về `AdminUserOut` (cùng cấu trúc item trong `GET /admin/users`).
+- **Lỗi:**
+  - `400 Bad Request` (`code: "SELF_MODIFICATION_NOT_ALLOWED"`): Admin tự thay đổi `status` hoặc `role` của chính mình.
+  - `400 Bad Request` (`code: "LAST_ADMIN"`): Khóa hoặc hạ quyền admin `active` cuối cùng.
+  - `404 Not Found`: Không tìm thấy người dùng.
+  - `422 Unprocessable Entity`: Body rỗng hoặc giá trị `status`/`role` không hợp lệ.
+
+### 6.3. Thống kê tổng quan hệ thống — `[Đã có]`
+- **Endpoint:** `GET /admin/stats`
+- **Response 200 OK:**
+  - `total_storage_bytes` & `total_files`: chỉ tính tệp `status = "completed"`, `is_folder = false`, `deleted_at IS NULL` (dùng `coalesce(actual_size, size)`).
+  - `expected_monthly_revenue`: tổng phí tháng (`price_month`) của các subscription đang `active` (chưa gồm phí vượt mức).
+```json
+{
+  "total_users": 7,
+  "active_users": 6,
+  "total_files": 1,
+  "total_storage_bytes": 1020054732,
+  "total_revenue": 0.0,
+  "expected_monthly_revenue": 250000,
+  "users_by_plan": {
+    "Free": 5,
+    "Basic": 1,
+    "Pro": 1
+  }
+}
+```
+
+### 6.4. Quản lý gói dịch vụ (`/admin/plans`) — `[Đã có]`
+> **Quy tắc nghiệp vụ:**
+> - `price_per_extra_gb = 0` nghĩa là gói **không cho phép vượt quota** (`can_overage = false`).
+> - Gói `free` được bảo vệ (`PLAN_PROTECTED`): không thể vô hiệu hóa/xóa, và `price_month`, `price_per_extra_gb` bắt buộc giữ `0` (chỉ có thể chỉnh `quota_gb` hoặc `name`).
+> - Vô hiệu hóa một gói (`is_active = false` hoặc `DELETE` khi đang có subscription) chỉ ẩn gói khỏi `GET /plans` và chặn đăng ký mới ở `POST /subscription/change`; người dùng đang đăng ký gói đó vẫn giữ nguyên hạn mức hiện tại.
+
+- **`GET /admin/plans`** — Trả về tất cả gói (kể cả `is_active = false`), kèm `max_quota_gb`, `can_overage`, `active_subscribers` (giá tiền dạng số nguyên VND, không trả `price_per_egress_gb`).
+- **`POST /admin/plans`** — Tạo gói mới (`201 Created`): `id` (`1–50` ký tự), `name` (`1–50` ký tự, duy nhất không phân biệt hoa/thường), `quota_gb` (`1–100000`), `price_month` (`>= 0`), `price_per_extra_gb` (`>= 0`), `is_active` (`true`).
+  - Lỗi: `400` trùng `id`, `409` (`code: "NAME_EXISTS"`) trùng tên, `422` sai validation.
+- **`PATCH /admin/plans/{plan_id}`** — Cập nhật gói (`200 OK`; không thể đổi `id`).
+  - Lỗi: `400` (`code: "PLAN_PROTECTED"`) khi sửa giá hoặc tắt gói `free`, `404` không tìm thấy, `409` (`code: "NAME_EXISTS"`), `422` sai validation.
+- **`DELETE /admin/plans/{plan_id}`** — Nếu có subscription tham chiếu thì chuyển `is_active = false` (`action: "deactivated"`); ngược lại xóa khỏi DB (`action: "deleted"`).
+  - Lỗi: `400` (`code: "PLAN_PROTECTED"`) với gói `free`, `404` không tìm thấy.
+
+### 6.5. Đổi trạng thái hóa đơn thủ công (R6) — `[Dự kiến]`
+- **Endpoint dự kiến:** `PATCH /admin/invoices/{invoice_id}` (chờ module Billing hoàn thiện).
 
 ---
 
