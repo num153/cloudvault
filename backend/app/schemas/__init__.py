@@ -22,6 +22,11 @@ from app.schemas.file import (
     FileItemOut,
     FileListResponse,
     DownloadUrlResponse,
+    FolderCreateRequest,
+    FolderCreateResponse,
+    ItemRenameRequest,
+    ItemRenameResponse,
+    ItemDeleteResponse,
 )
 from app.schemas.plan import (
     PlanOut,
@@ -50,6 +55,11 @@ __all__ = [
     "FileItemOut",
     "FileListResponse",
     "DownloadUrlResponse",
+    "FolderCreateRequest",
+    "FolderCreateResponse",
+    "ItemRenameRequest",
+    "ItemRenameResponse",
+    "ItemDeleteResponse",
     "PlanOut",
     "UsageResponse",
     "SubscriptionOut",

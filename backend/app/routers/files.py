@@ -16,6 +16,14 @@ from app.schemas.file import (
     FileItemOut,
     FileListResponse,
     DownloadUrlResponse,
+    ItemRenameRequest,
+    ItemRenameResponse,
+    ItemDeleteResponse,
+)
+from app.services.file_helpers import (
+    check_duplicate_name,
+    get_owned_folder,
+    get_owned_item,
 )
 from app.services.quota import can_upload
 from app.services.storage_service import (
@@ -56,6 +64,7 @@ def list_files(
     if parent_id is None:
         query = query.filter(FileItem.parent_id.is_(None))
     else:
+        get_owned_folder(db=db, user_id=current_user.id, folder_id=parent_id)
         query = query.filter(FileItem.parent_id == parent_id)
 
     if search:
@@ -282,4 +291,107 @@ def request_download_url(
     return DownloadUrlResponse(
         download_url=download_url,
         expires_in=expires_in,
+    )
+
+
+@router.patch(
+    "/{file_id}",
+    response_model=ItemRenameResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Đổi tên tệp hoặc thư mục (FR-11)"
+)
+def rename_item(
+    file_id: str,
+    data: ItemRenameRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    item = get_owned_item(db=db, user_id=current_user.id, item_id=file_id)
+
+    # File đang pending không được phép đổi tên
+    if not item.is_folder and item.status != "completed":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Không tìm thấy tệp hoặc thư mục.",
+        )
+
+    conflict = check_duplicate_name(
+        db=db,
+        user_id=current_user.id,
+        parent_id=item.parent_id,
+        name=data.name,
+        exclude_id=item.id,
+    )
+    if conflict is not None:
+        return conflict
+
+    item.name = data.name
+    db.commit()
+    db.refresh(item)
+
+    return ItemRenameResponse(
+        id=item.id,
+        name=item.name,
+        is_folder=item.is_folder,
+        parent_id=item.parent_id,
+    )
+
+
+@router.delete(
+    "/{file_id}",
+    response_model=ItemDeleteResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Xóa mềm tệp hoặc thư mục (đệ quy toàn bộ mục con, FR-11)"
+)
+def delete_item(
+    file_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    MAX_FOLDER_DEPTH = 50
+    item = get_owned_item(db=db, user_id=current_user.id, item_id=file_id)
+
+    ids_to_delete = [item.id]
+    if item.is_folder:
+        frontier = [item.id]
+        depth = 0
+        while frontier and depth < MAX_FOLDER_DEPTH:
+            children = (
+                db.query(FileItem.id, FileItem.is_folder)
+                .filter(
+                    FileItem.user_id == current_user.id,
+                    FileItem.parent_id.in_(frontier),
+                    FileItem.deleted_at.is_(None),
+                )
+                .all()
+            )
+            if not children:
+                break
+            ids_to_delete.extend([c.id for c in children])
+            frontier = [c.id for c in children if c.is_folder]
+            depth += 1
+
+    now = datetime.utcnow()
+    try:
+        deleted_count = (
+            db.query(FileItem)
+            .filter(
+                FileItem.id.in_(ids_to_delete),
+                FileItem.user_id == current_user.id,
+                FileItem.deleted_at.is_(None),
+            )
+            .update({"deleted_at": now}, synchronize_session=False)
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Không thể xóa tệp hoặc thư mục: {str(exc)}",
+        )
+
+    # TODO: Orphan objects in MinIO will be cleaned up by a future background job.
+    return ItemDeleteResponse(
+        message="Xóa thành công.",
+        deleted_count=deleted_count,
     )
