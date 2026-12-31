@@ -17,6 +17,7 @@ from app.routers.admin import router as admin_router
 from app.routers.plans import router as plans_router
 from app.routers.subscription import router as subscription_router
 from app.routers.files import router as files_router
+from app.routers.folders import router as folders_router
 from app.routers.shares import router as shares_router
 from app.routers.usage import router as usage_router
 from app.routers.invoices import router as invoices_router
@@ -48,6 +49,7 @@ app.include_router(admin_router)
 app.include_router(plans_router)
 app.include_router(subscription_router)
 app.include_router(files_router)
+app.include_router(folders_router)
 app.include_router(shares_router)
 app.include_router(usage_router)
 app.include_router(invoices_router)

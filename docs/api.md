@@ -161,6 +161,7 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
 - **Lỗi:**
   - `403 Forbidden`: Vượt giới hạn tối đa (`max_bytes`) của gói hiện tại.
   - `404 Not Found`: `parent_id` không tồn tại hoặc không phải thư mục thuộc sở hữu của bạn.
+- **Lưu ý (giới hạn đã biết):** `POST /files/upload-url` hiện chưa chặn trùng tên tệp khi upload (kiểm tra trùng tên `409 NAME_EXISTS` được áp dụng khi tạo thư mục `POST /folders` và đổi tên `PATCH /files/{file_id}`).
 
 ### 2.3. Xác nhận Upload hoàn tất — `[Đã có]`
 - **Endpoint:** `POST /files/{file_id}/confirm`
@@ -191,8 +192,9 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
   - `404 Not Found`: Tệp không tồn tại, là thư mục, hoặc không thuộc sở hữu của bạn.
   - `409 Conflict`: Tệp đang ở trạng thái `pending`, chưa xác nhận hoàn tất upload.
 
-### 2.5. Tạo thư mục mới — `[Dự kiến]`
+### 2.5. Tạo thư mục mới — `[Đã có]`
 - **Endpoint:** `POST /folders`
+- **Quy tắc tên:** Bỏ khoảng trắng hai đầu, dài `1–255` ký tự, không chứa `/` hoặc `\`, không phải `.` hoặc `..`. Tên là duy nhất (không phân biệt hoa/thường) trong cùng thư mục cha (file và thư mục dùng chung namespace).
 - **Request Body:**
 ```json
 {
@@ -200,14 +202,57 @@ Tài liệu chi tiết về các điểm cuối (Endpoints), định dạng dữ
   "parent_id": null
 }
 ```
+- **Response 201 Created:**
+```json
+{
+  "id": "fil_110293a1b2c3",
+  "name": "DoAnTotNghiep",
+  "parent_id": null,
+  "is_folder": true,
+  "size": 0,
+  "created_at": "2026-12-31T00:00:00"
+}
+```
+- **Lỗi:**
+  - `422 Unprocessable Entity`: Tên không hợp lệ.
+  - `404 Not Found`: `parent_id` không tồn tại, đã bị xóa hoặc không thuộc sở hữu của bạn.
+  - `409 Conflict` (`code: "NAME_EXISTS"`): Đã có tệp/thư mục trùng tên trong cùng thư mục cha.
 
-### 2.6. Xóa tệp hoặc thư mục — `[Dự kiến]`
-- **Endpoint:** `DELETE /files/{file_id}`
+### 2.6. Đổi tên tệp hoặc thư mục — `[Đã có]`
+- **Endpoint:** `PATCH /files/{file_id}`
+- **Lưu ý:** Chỉ cập nhật tên (`name`), không thay đổi `object_key`, `size`, `status` hoặc `parent_id`. File đang `pending` chưa confirm không thể đổi tên (`404`).
+- **Request Body:**
+```json
+{
+  "name": "Documents"
+}
+```
 - **Response 200 OK:**
 ```json
 {
-  "message": "Xóa thành công"
+  "id": "fil_110293a1b2c3",
+  "name": "Documents",
+  "is_folder": true,
+  "parent_id": null
 }
+```
+- **Lỗi:**
+  - `422 Unprocessable Entity`: Tên không hợp lệ.
+  - `404 Not Found`: Không tìm thấy, đã bị xóa, không thuộc sở hữu của bạn, hoặc là file đang `pending`.
+  - `409 Conflict` (`code: "NAME_EXISTS"`): Đã có tệp/thư mục khác trùng tên trong cùng thư mục cha (đổi sang chính tên hiện tại hoặc chỉ đổi hoa/thường vẫn thành công `200`).
+
+### 2.7. Xóa mềm tệp hoặc thư mục (đệ quy) — `[Đã có]`
+- **Endpoint:** `DELETE /files/{file_id}`
+- **Cơ chế:** Xóa mềm (`deleted_at`) trong một transaction duy nhất. Nếu là thư mục, toàn bộ thư mục con và tệp bên trong (kể cả tệp `pending`) ở mọi độ sâu đều bị đánh dấu `deleted_at` và tự động trừ khỏi dung lượng `GET /usage`. **Lưu ý:** Object thực tế trên MinIO vẫn được giữ nguyên (sẽ được dọn bởi job nền sau này).
+- **Response 200 OK:**
+```json
+{
+  "message": "Xóa thành công.",
+  "deleted_count": 3
+}
+```
+- **Lỗi:**
+  - `404 Not Found`: Không tìm thấy, không thuộc sở hữu của bạn, hoặc đã bị xóa trước đó.
 ```
 
 ---

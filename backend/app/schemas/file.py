@@ -1,6 +1,17 @@
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _validate_item_name(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 255:
+        raise ValueError("Tên tệp/thư mục phải từ 1 đến 255 ký tự.")
+    if "/" in cleaned or "\\" in cleaned:
+        raise ValueError("Tên tệp/thư mục không được chứa ký tự '/' hoặc '\\'.")
+    if cleaned in (".", ".."):
+        raise ValueError("Tên tệp/thư mục không được là '.' hoặc '..'.")
+    return cleaned
 
 class UploadUrlRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=255, example="report.pdf")
@@ -44,3 +55,49 @@ class FileListResponse(BaseModel):
 class DownloadUrlResponse(BaseModel):
     download_url: str
     expires_in: int = 900
+
+
+class FolderCreateRequest(BaseModel):
+    name: str = Field(..., example="Documents")
+    parent_id: Optional[str] = Field(None, example=None)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        return _validate_item_name(v)
+
+
+class FolderCreateResponse(BaseModel):
+    id: str
+    name: str
+    parent_id: Optional[str] = None
+    is_folder: bool = True
+    size: int = 0
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ItemRenameRequest(BaseModel):
+    name: str = Field(..., example="NewName")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        return _validate_item_name(v)
+
+
+class ItemRenameResponse(BaseModel):
+    id: str
+    name: str
+    is_folder: bool
+    parent_id: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class ItemDeleteResponse(BaseModel):
+    message: str
+    deleted_count: int
