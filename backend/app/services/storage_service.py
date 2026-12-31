@@ -77,7 +77,8 @@ def get_used_storage(
 def get_user_active_plan(db: Session, user_id: str) -> Plan:
     """
     Lấy gói dịch vụ đang hoạt động của người dùng qua Subscription.
-    Nếu không có subscription đang active, mặc định dùng gói Free.
+    Gói đã bị vô hiệu hóa (is_active=False) vẫn giữ nguyên quyền lợi cho người đang đăng ký;
+    chỉ fallback về gói Free khi người dùng hoàn toàn không có subscription nào đang active.
     """
     active_sub = (
         db.query(Subscription)
@@ -89,7 +90,7 @@ def get_user_active_plan(db: Session, user_id: str) -> Plan:
         .first()
     )
 
-    if active_sub and active_sub.plan and active_sub.plan.is_active:
+    if active_sub and active_sub.plan:
         return active_sub.plan
 
     logger.warning(
